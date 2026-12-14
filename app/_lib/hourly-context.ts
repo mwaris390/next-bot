@@ -1,4 +1,4 @@
-// 1H context badges, ported from EMA+KST+RSI.pine: compression shading and
+// 1H context badges (from an earlier EMA+KST+RSI.pine): compression shading and
 // CEB-X breakouts. Both are display only — they never gate a row.
 //
 // Callers pass CLOSED 1h bars (forming candle already dropped), so the last

@@ -1,0 +1,328 @@
+//@version=6
+indicator("EKS Signals + Composite Score", shorttitle = "EKS + CompScore", overlay = false, max_labels_count = 500)
+
+// Score pane = this indicator's own pane.
+// Everything drawn on the price chart uses force_overlay = true.
+
+// ════════════════════════════════════════════════════════════════════════════
+//  PART A — EKS SIGNALS (EMA + KST + StochRSI)
+// ════════════════════════════════════════════════════════════════════════════
+
+// ─────────────────────────────────────────────────────────────
+// Inputs (display.none → hidden from the status line)
+// ─────────────────────────────────────────────────────────────
+grpEma   = "EKS · EMA"
+src      = input.source(close, "Source",   group = grpEma, display = display.none)
+emaFastL = input.int(50,  "Fast EMA", minval = 1, group = grpEma, display = display.none)
+emaSlowL = input.int(200, "Slow EMA", minval = 1, group = grpEma, display = display.none)
+
+grpHtf   = "EKS · Higher Timeframe EMA"
+showHtf  = input.bool(true, "Show HTF EMAs", group = grpHtf, display = display.none)
+htfTf    = input.timeframe("60", "Timeframe", group = grpHtf, display = display.none)
+
+grpNear  = "EKS · Near EMA 50 / 200"
+nearMode = input.string("Percent", "Distance Mode", options = ["Percent", "ATR"], group = grpNear, display = display.none)
+nearPct  = input.float(1.0, "Max Distance %",       minval = 0, step = 0.1, group = grpNear, display = display.none)
+nearAtrM = input.float(1.0, "Max Distance (ATR x)", minval = 0, step = 0.1, group = grpNear, display = display.none)
+atrLen   = input.int(14,   "ATR Length",            minval = 1, group = grpNear, display = display.none)
+
+grpKst   = "EKS · KST"
+roc1L    = input.int(8,  "ROC Length #1", minval = 1, group = grpKst, display = display.none)
+roc2L    = input.int(12, "ROC Length #2", minval = 1, group = grpKst, display = display.none)
+roc3L    = input.int(18, "ROC Length #3", minval = 1, group = grpKst, display = display.none)
+roc4L    = input.int(24, "ROC Length #4", minval = 1, group = grpKst, display = display.none)
+sma1L    = input.int(8,  "SMA Length #1", minval = 1, group = grpKst, display = display.none)
+sma2L    = input.int(8,  "SMA Length #2", minval = 1, group = grpKst, display = display.none)
+sma3L    = input.int(8,  "SMA Length #3", minval = 1, group = grpKst, display = display.none)
+sma4L    = input.int(12, "SMA Length #4", minval = 1, group = grpKst, display = display.none)
+kstSigL  = input.int(7,  "Signal Length", minval = 1, group = grpKst, display = display.none)
+
+grpStoch = "EKS · Stoch RSI"
+smoothK  = input.int(3,  "K",            minval = 1, group = grpStoch, display = display.none)
+smoothD  = input.int(3,  "D",            minval = 1, group = grpStoch, display = display.none)
+rsiLenS  = input.int(14, "RSI Length",   minval = 1, group = grpStoch, display = display.none)
+stochLen = input.int(14, "Stoch Length", minval = 1, group = grpStoch, display = display.none)
+stochMid = input.float(50, "Mid Level",  group = grpStoch, display = display.none)
+
+grpOther = "EKS · RSI / ADX"
+rsiLen   = input.int(14, "RSI Length",    minval = 1, group = grpOther, display = display.none)
+adxLen   = input.int(14, "ADX Smoothing", minval = 1, group = grpOther, display = display.none)
+diLen    = input.int(14, "DI Length",     minval = 1, group = grpOther, display = display.none)
+
+grpSig    = "EKS · Signals"
+firstOnly = input.bool(true, "Signal only on first candle of condition", group = grpSig, display = display.none)
+
+// ─────────────────────────────────────────────────────────────
+// Calculations
+// ─────────────────────────────────────────────────────────────
+emaFast = ta.ema(src, emaFastL)
+emaSlow = ta.ema(src, emaSlowL)
+
+// Higher timeframe EMA (non-repainting: last closed HTF bar)
+htfEmaFast = request.security(syminfo.tickerid, htfTf, ta.ema(src, emaFastL)[1], lookahead = barmerge.lookahead_on)
+htfEmaSlow = request.security(syminfo.tickerid, htfTf, ta.ema(src, emaSlowL)[1], lookahead = barmerge.lookahead_on)
+
+// EMAs on price chart
+plot(emaFast, "EMA 50",  color = color.green, linewidth = 2, force_overlay = true)
+plot(emaSlow, "EMA 200", color = color.red,   linewidth = 2, force_overlay = true)
+plot(showHtf ? htfEmaFast : na, "HTF EMA 50",  color = color.green, linewidth = 1, linestyle = plot.linestyle_dashed, force_overlay = true)
+plot(showHtf ? htfEmaSlow : na, "HTF EMA 200", color = color.red,   linewidth = 1, linestyle = plot.linestyle_dashed, force_overlay = true)
+
+// KST
+rocMa(int rocLen, int smaLen) => ta.sma(ta.roc(src, rocLen), smaLen)
+kst    = rocMa(roc1L, sma1L) + 2 * rocMa(roc2L, sma2L) + 3 * rocMa(roc3L, sma3L) + 4 * rocMa(roc4L, sma4L)
+kstSig = ta.sma(kst, kstSigL)
+
+// Stoch RSI
+rsiForStoch = ta.rsi(src, rsiLenS)
+k = ta.sma(ta.stoch(rsiForStoch, rsiForStoch, rsiForStoch, stochLen), smoothK)
+d = ta.sma(k, smoothD)
+
+// RSI & ADX
+rsi = ta.rsi(src, rsiLen)
+[diPlus, diMinus, adx] = ta.dmi(diLen, adxLen)
+
+// ─────────────────────────────────────────────────────────────
+// Conditions
+// ─────────────────────────────────────────────────────────────
+atrVal = ta.atr(atrLen)
+maxDist(float ema) => nearMode == "Percent" ? ema * nearPct / 100 : atrVal * nearAtrM
+nearAbove(float ema) => close >= ema and close - ema <= maxDist(ema)
+nearBelow(float ema) => close <= ema and ema - close <= maxDist(ema)
+
+nearLong  = nearAbove(emaFast) or nearAbove(emaSlow)
+nearShort = nearBelow(emaFast) or nearBelow(emaSlow)
+
+longCond  = emaFast > emaSlow and kst > kstSig and k > d and k < stochMid and nearLong
+shortCond = emaFast < emaSlow and kst < kstSig and k < d and k > stochMid and nearShort
+
+longSignal  = firstOnly ? longCond  and not longCond[1]  : longCond
+shortSignal = firstOnly ? shortCond and not shortCond[1] : shortCond
+
+// EKS signals — shown in the indicator pane only (not on candles)
+plotshape(longSignal,  "EKS Long",  shape.circle, location.bottom, #6EE787, size = size.tiny, display = display.pane)
+plotshape(shortSignal, "EKS Short", shape.circle, location.top,    #E04B4F, size = size.tiny, display = display.pane)
+
+// Values on status line only (not drawn)
+plot(kst,    "KST",        color = #45998A, display = display.status_line)
+plot(kstSig, "KST Signal", color = #D63A67, display = display.status_line)
+plot(k,      "Stoch %K",   color = #5BB8D4, display = display.status_line)
+plot(d,      "Stoch %D",   color = #8E2FA8, display = display.status_line)
+plot(rsi,    "RSI",        color = color.white, linewidth = 2, display = display.status_line)
+plot(adx,    "ADX",        color = color.yellow, display = display.status_line)
+plot((close - emaFast) / emaFast * 100, "Dist EMA50 %",  color = color.gray,   display = display.status_line)
+plot((close - emaSlow) / emaSlow * 100, "Dist EMA200 %", color = color.silver, display = display.status_line)
+
+
+// ════════════════════════════════════════════════════════════════════════════
+//  PART B — COMPOSITE SCORE (EMA + KST + StochRSI + RVOL)
+// ════════════════════════════════════════════════════════════════════════════
+
+// ─────────────────────────────────────────────────────────────
+// Inputs
+// ─────────────────────────────────────────────────────────────
+emaLen  = input.int(50, "EMA length", minval = 2, display = display.none, group = "Score · Trend (EMA)")
+
+roc1 = input.int(10, "ROC 1", display = display.none, group = "Score · Momentum (KST)", inline = "r")
+roc2 = input.int(15, "ROC 2", display = display.none, group = "Score · Momentum (KST)", inline = "r")
+roc3 = input.int(20, "ROC 3", display = display.none, group = "Score · Momentum (KST)", inline = "r")
+roc4 = input.int(30, "ROC 4", display = display.none, group = "Score · Momentum (KST)", inline = "r")
+sma1 = input.int(10, "SMA 1", display = display.none, group = "Score · Momentum (KST)", inline = "s")
+sma2 = input.int(10, "SMA 2", display = display.none, group = "Score · Momentum (KST)", inline = "s")
+sma3 = input.int(10, "SMA 3", display = display.none, group = "Score · Momentum (KST)", inline = "s")
+sma4 = input.int(15, "SMA 4", display = display.none, group = "Score · Momentum (KST)", inline = "s")
+kstSigLen  = input.int(9,  "KST signal length",        display = display.none, group = "Score · Momentum (KST)")
+kstNormLen = input.int(20, "KST normalisation length", display = display.none, group = "Score · Momentum (KST)")
+
+csRsiLen   = input.int(14, "RSI length",   display = display.none, group = "Score · Timing (StochRSI)")
+csStochLen = input.int(14, "Stoch length", display = display.none, group = "Score · Timing (StochRSI)")
+kSmooth    = input.int(3,  "%K smoothing", display = display.none, group = "Score · Timing (StochRSI)")
+dSmooth    = input.int(3,  "%D smoothing", display = display.none, group = "Score · Timing (StochRSI)")
+kMaxLong   = input.float(80, "Max %K for longs",  display = display.none, group = "Score · Timing (StochRSI)")
+kMinShort  = input.float(20, "Min %K for shorts", display = display.none, group = "Score · Timing (StochRSI)")
+
+useVolume = input.bool(true, "Use RVOL (turn off for symbols with no volume)", display = display.none, group = "Score · Volume (RVOL)")
+rvolLen   = input.int(20, "RVOL lookback", display = display.none, group = "Score · Volume (RVOL)")
+minRvol   = input.float(1.2, "Min RVOL for entry", step = 0.1, display = display.none, group = "Score · Volume (RVOL)")
+
+w1 = input.float(0.4, "Weight: Trend",    step = 0.05, display = display.none, group = "Score · Weights")
+w2 = input.float(0.4, "Weight: Momentum", step = 0.05, display = display.none, group = "Score · Weights")
+w3 = input.float(0.2, "Weight: Timing",   step = 0.05, display = display.none, group = "Score · Weights")
+
+entryThr    = input.float(30, "Entry threshold (±)", display = display.none, group = "Score · Signals")
+strongLevel = input.float(60, "Strong level (±) for fade exit", display = display.none, group = "Score · Signals")
+sigLen      = input.int(5, "Score signal line (EMA)", display = display.none, group = "Score · Signals")
+cooldown    = input.int(3, "Cooldown bars after exit", minval = 0, display = display.none, group = "Score · Signals")
+allowShort  = input.bool(true, "Allow short signals", display = display.none, group = "Score · Signals")
+showOnPrice = input.bool(true, "Show signals on price chart", display = display.none, group = "Score · Signals")
+
+riskAtrLen = input.int(14, "ATR length", display = display.none, group = "Score · Risk")
+slMult     = input.float(1.5, "Stop loss (× ATR)",   step = 0.1, display = display.none, group = "Score · Risk")
+tpMult     = input.float(3.0, "Take profit (× ATR)", step = 0.1, display = display.none, group = "Score · Risk")
+
+useHtf     = input.bool(false, "Use higher-timeframe filter", display = display.none, group = "Score · HTF filter")
+scoreHtfTf = input.timeframe("240", "Higher timeframe", display = display.none, group = "Score · HTF filter")
+
+// ─────────────────────────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────────────────────────
+f_tanh(float x) =>
+    float xc = math.max(-20.0, math.min(20.0, x))
+    float e  = math.exp(2.0 * xc)
+    (e - 1.0) / (e + 1.0)
+
+f_div(float a, float b) =>
+    na(b) or b == 0 ? 0.0 : a / b
+
+// 1. Trend          T = tanh((P - EMA) / σ)
+emaLine = ta.ema(close, emaLen)
+priceSd = ta.stdev(close, emaLen)
+T = f_tanh(f_div(close - emaLine, priceSd))
+
+// 2. Momentum       M = tanh((KST - Signal) / σ)
+rcma1    = ta.sma(ta.roc(close, roc1), sma1)
+rcma2    = ta.sma(ta.roc(close, roc2), sma2)
+rcma3    = ta.sma(ta.roc(close, roc3), sma3)
+rcma4    = ta.sma(ta.roc(close, roc4), sma4)
+csKst    = 1 * rcma1 + 2 * rcma2 + 3 * rcma3 + 4 * rcma4
+csKstSig = ta.sma(csKst, kstSigLen)
+kstDiff  = csKst - csKstSig
+M = f_tanh(f_div(kstDiff, ta.stdev(kstDiff, kstNormLen)))
+
+// 3. Timing         S = (%K - 50) / 50
+rsiVal = ta.rsi(close, csRsiLen)
+stochK = ta.sma(ta.stoch(rsiVal, rsiVal, rsiVal, csStochLen), kSmooth)
+stochD = ta.sma(stochK, dSmooth)
+S = (stochK - 50.0) / 50.0
+
+// 4. Volume         C = 1 + tanh(ln RVOL)
+avgVol = ta.sma(volume, rvolLen)[1]
+noVol  = na(volume) or na(avgVol) or avgVol == 0
+rvol   = useVolume and not noVol ? volume / avgVol : 1.0
+C      = 1.0 + f_tanh(math.log(math.max(rvol, 0.01)))
+volOk  = not useVolume or noVol or rvol >= minRvol
+
+// Composite score
+rawScore = C * f_div(w1 * T + w2 * M + w3 * S, w1 + w2 + w3)
+score    = 100.0 * math.max(-1.0, math.min(1.0, rawScore))
+sigLine  = ta.ema(score, sigLen)
+atr      = ta.atr(riskAtrLen)
+
+// Higher-timeframe score (non-repainting)
+htfScore   = request.security(syminfo.tickerid, scoreHtfTf, score[1], lookahead = barmerge.lookahead_on)
+htfLongOk  = not useHtf or htfScore > 0
+htfShortOk = not useHtf or htfScore < 0
+
+// Crosses
+crossUpThr    = ta.crossover(score,  entryThr)
+crossDownThr  = ta.crossunder(score, -entryThr)
+crossDownZero = ta.crossunder(score, 0)
+crossUpZero   = ta.crossover(score,  0)
+crossDownSig  = ta.crossunder(score, sigLine)
+crossUpSig    = ta.crossover(score,  sigLine)
+
+longSetup  = crossUpThr and score > sigLine and volOk and close > emaLine and stochK < kMaxLong and htfLongOk
+shortSetup = allowShort and crossDownThr and score < sigLine and volOk and close < emaLine and stochK > kMinShort and htfShortOk
+
+// ─────────────────────────────────────────────────────────────
+// Position state machine (simulated, on bar close)
+// ─────────────────────────────────────────────────────────────
+var int    pos              = 0
+var float  entryPx          = na
+var float  slPx             = na
+var float  tpPx             = na
+var float  peak             = na
+var float  trough           = na
+var int    lastLongExitBar  = na
+var int    lastShortExitBar = na
+var string lastSignal       = "—"
+
+bool   buyNow       = false
+bool   sellNow      = false
+bool   exitLongNow  = false
+bool   exitShortNow = false
+string exitReason   = ""
+
+if pos == 1
+    peak := math.max(peak, score)
+if pos == -1
+    trough := math.min(trough, score)
+
+// Exits
+if pos == 1
+    hitSL   = low  <= slPx
+    hitTP   = high >= tpPx
+    sigExit = crossDownZero or (peak > strongLevel and crossDownSig)
+    if hitSL or hitTP or sigExit
+        exitLongNow     := true
+        exitReason      := hitSL ? "SL" : hitTP ? "TP" : "Score"
+        pos             := 0
+        lastLongExitBar := bar_index
+        lastSignal      := "EXIT LONG (" + exitReason + ")"
+
+if pos == -1
+    hitSL   = high >= slPx
+    hitTP   = low  <= tpPx
+    sigExit = crossUpZero or (trough < -strongLevel and crossUpSig)
+    if hitSL or hitTP or sigExit
+        exitShortNow     := true
+        exitReason       := hitSL ? "SL" : hitTP ? "TP" : "Score"
+        pos              := 0
+        lastShortExitBar := bar_index
+        lastSignal       := "EXIT SHORT (" + exitReason + ")"
+
+// Entries
+longCoolOk  = na(lastLongExitBar)  or bar_index - lastLongExitBar  >= cooldown
+shortCoolOk = na(lastShortExitBar) or bar_index - lastShortExitBar >= cooldown
+
+if longSetup and longCoolOk and pos <= 0
+    if pos == -1
+        exitShortNow     := true
+        exitReason       := "Reverse"
+        lastShortExitBar := bar_index
+    pos        := 1
+    entryPx    := close
+    slPx       := close - slMult * atr
+    tpPx       := close + tpMult * atr
+    peak       := score
+    buyNow     := true
+    lastSignal := "BUY @ " + str.tostring(close, format.mintick)
+
+else if shortSetup and shortCoolOk and pos >= 0
+    if pos == 1
+        exitLongNow     := true
+        exitReason      := "Reverse"
+        lastLongExitBar := bar_index
+    pos        := -1
+    entryPx    := close
+    slPx       := close + slMult * atr
+    tpPx       := close - tpMult * atr
+    trough     := score
+    sellNow    := true
+    lastSignal := "SELL @ " + str.tostring(close, format.mintick)
+
+// ─────────────────────────────────────────────────────────────
+// Plots — score pane
+// ─────────────────────────────────────────────────────────────
+scoreColor = color.from_gradient(score, -100, 100, color.red, color.lime)
+plot(score,   "Score",       color = scoreColor, linewidth = 2)
+plot(sigLine, "Signal line", color = color.orange)
+
+hline( strongLevel, "Strong +", color = color.new(color.green, 50), linestyle = hline.style_dotted)
+hline( entryThr,    "Entry +",  color = color.new(color.green, 30), linestyle = hline.style_dashed)
+hline( 0,           "Zero",     color = color.gray)
+hline(-entryThr,    "Entry -",  color = color.new(color.red, 30),   linestyle = hline.style_dashed)
+hline(-strongLevel, "Strong -", color = color.new(color.red, 50),   linestyle = hline.style_dotted)
+
+bgcolor(score >= strongLevel ? color.new(color.green, 88) : score <= -strongLevel ? color.new(color.red, 88) : na)
+
+plotshape(buyNow,       "BUY (pane)",        shape.triangleup,   location.bottom, color.lime, size = size.small)
+plotshape(sellNow,      "SELL (pane)",       shape.triangledown, location.top,    color.red,  size = size.small)
+plotshape(exitLongNow,  "Exit long (pane)",  shape.xcross,       location.top,    color.new(color.lime, 30), size = size.tiny)
+plotshape(exitShortNow, "Exit short (pane)", shape.xcross,       location.bottom, color.new(color.red,  30), size = size.tiny)
+
+// ─────────────────────────────────────────────────────────────
+// Plots — price chart (BUY / SELL triangles)
+// ─────────────────────────────────────────────────────────────
+plotshape(showOnPrice and buyNow,  "BUY",  shape.triangleup,   location.belowbar, color.lime, size = size.small, force_overlay = true)
+plotshape(showOnPrice and sellNow, "SELL", shape.triangledown, location.abovebar, color.red,  size = size.small, force_overlay = true)

@@ -289,3 +289,28 @@ export function medianOf(values: number[]): number {
   const mid = sorted.length >> 1;
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
+
+/**
+ * `ta.stoch(src, src, src, period)` — where `src` sits in its own
+ * `period`-bar range, 0–100. A flat window divides by zero, which Pine
+ * returns as na.
+ */
+export function stochSeries(values: number[], period: number): number[] {
+  const out = new Array<number>(values.length).fill(NaN);
+  for (let i = period - 1; i < values.length; i++) {
+    let hi = -Infinity;
+    let lo = Infinity;
+    let ok = true;
+    for (let j = i - period + 1; j <= i; j++) {
+      const v = values[j];
+      if (!Number.isFinite(v)) {
+        ok = false;
+        break;
+      }
+      if (v > hi) hi = v;
+      if (v < lo) lo = v;
+    }
+    if (ok && hi > lo) out[i] = (100 * (values[i] - lo)) / (hi - lo);
+  }
+  return out;
+}

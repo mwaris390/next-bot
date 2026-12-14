@@ -24,21 +24,24 @@ import {
   EMA_SLOW,
   INTERVAL,
   INTERVAL_LABEL,
-  EMA_CROSS_BARS,
   KST_CROSS_BARS,
   KST_ROC,
   KST_SIGNAL,
   KST_SMA,
-  NEAR_ATR,
-  RSI_LENGTH,
-  RSI_NEUTRAL_HI,
-  RSI_NEUTRAL_LO,
+  NEAR_PCT,
+  SIGNAL_BARS,
+  STOCH_D,
+  STOCH_K,
+  STOCH_LENGTH,
+  STOCH_MID,
+  STOCH_RSI_LENGTH,
   type Reading,
   type Side,
   type HourlyContext,
   evaluate,
   hourlyContext,
 } from "./_lib/watchlist";
+import { CS_ENTRY, CS_MIN_RVOL } from "./_lib/composite-score";
 import {
   CEB_ACCEPT,
   CEB_RECENT_BARS,
@@ -218,16 +221,17 @@ async function scan(): Promise<ScanResult> {
   }
 
   const byTradability = (a: Base, b: Base) => b.tradability.score - a.tradability.score;
-  const full = rows.filter((r) => r.met === CRITERIA.length).sort(byTradability);
-  // Partial = KST and the EMAs disagree, one way or the other. Rows that also
-  // meet RSI neutral / near EMA rank first.
+  // Signals = an EKS signal or a Composite Score BUY / SELL on one of the
+  // last SIGNAL_BARS closes.
+  const full = rows
+    .filter((r) => r.signal || r.composite.signal)
+    .sort(byTradability);
+  // Partial = no fresh signal, one EKS condition short of one on the last close.
   const partial = rows
     .filter(
-      (r) =>
-        r.met < CRITERIA.length &&
-        (r.conflict.kstVsEma || r.conflict.emaVsKst),
+      (r) => !r.signal && !r.composite.signal && r.met === CRITERIA.length - 1,
     )
-    .sort((a, b) => b.met - a.met || byTradability(a, b));
+    .sort(byTradability);
 
   // 1h compression + CEB-X badges, only for the rows that get shown, off the
   // 1h series already in cache.
@@ -354,77 +358,84 @@ const candlesAgo = (barsAgo: number) =>
 
 const sideTone = (bullish: boolean): Tone => (bullish ? "bull" : "bear");
 
-function KstCell({ r }: { r: Row }) {
-  const recent = r.kstBarsAgo != null && r.kstBarsAgo < KST_CROSS_BARS && r.kstCrossSide;
-  if (recent) {
-    const up = r.kstCrossSide === "LONG";
-    return (
-      <Cell
-        title={`KST crossed ${up ? "above" : "below"} its signal ${candlesAgo(r.kstBarsAgo!)} (counts within ${KST_CROSS_BARS})`}
-        detail={`crossed ${candlesAgo(r.kstBarsAgo!)}`}
-      >
-        <Badge tone={sideTone(up)} met={r.criteria.kst}>
-          {up ? "↑ Bullish cross" : "↓ Bearish cross"}
-        </Badge>
-      </Cell>
-    );
-  }
+/** The Pine triangle: when it fired, and whether all four still hold. */
+function SignalCell({ r }: { r: Row }) {
+  const s = r.signal;
+  if (!s) return <span className="text-xs text-gray-600">—</span>;
+  const agrees = r.composite.signal?.side === s.side;
   return (
     <Cell
-      title={`No KST cross in the last ${KST_CROSS_BARS} candles`}
-      detail={
-        r.kstBarsAgo == null ? "no cross on record" : `last cross ${r.kstBarsAgo + 1} candles ago`
-      }
+      title={`All four conditions turned true ${candlesAgo(s.barsAgo)} (counts within ${SIGNAL_BARS})`}
+      detail={candlesAgo(s.barsAgo)}
     >
-      <Badge tone="muted">{r.kstAbove ? "KST above signal" : "KST below signal"}</Badge>
+      <Badge tone={sideTone(s.side === "LONG")} met>
+        {s.side === "LONG" ? "● EKS long" : "● EKS short"}
+      </Badge>
+      {agrees && <Badge tone="calm">+ Score agrees</Badge>}
+      {!s.holding && <Badge tone="warn">Lapsed since</Badge>}
+    </Cell>
+  );
+}
+
+/** PART B: score now, vs its signal line, and a fresh BUY / SELL if any. */
+function ScoreCell({ r }: { r: Row }) {
+  const c = r.composite;
+  const s = c.signal;
+  const tone: Tone =
+    c.score >= CS_ENTRY ? "bull" : c.score <= -CS_ENTRY ? "bear" : "muted";
+  return (
+    <Cell
+      title={`Composite score ${c.score.toFixed(1)} (signal line ${c.signalLine.toFixed(1)}) • RVOL ${c.rvol.toFixed(2)} (entry needs ≥ ${CS_MIN_RVOL}) • BUY/SELL = cross of ±${CS_ENTRY} from the Pine state machine`}
+      detail={`${c.score >= c.signalLine ? "above" : "below"} line ${c.signalLine.toFixed(0)} · RVOL ${c.rvol.toFixed(2)}`}
+    >
+      <Badge tone={tone}>Score {c.score >= 0 ? "+" : ""}{c.score.toFixed(0)}</Badge>
+      {s && (
+        <Badge tone={sideTone(s.side === "LONG")} met>
+          {s.side === "LONG" ? "▲ BUY" : "▼ SELL"} · {candlesAgo(s.barsAgo)}
+          {s.open ? "" : " (exited)"}
+        </Badge>
+      )}
     </Cell>
   );
 }
 
 function EmaCell({ r }: { r: Row }) {
   const bull = r.ema50 >= r.ema200;
-  const freshCross =
-    r.emaCrossBarsAgo != null && r.emaCrossBarsAgo < EMA_CROSS_BARS && r.emaCrossSide;
   return (
     <Cell
       title={`EMA ${EMA_FAST} ${r.ema50.toPrecision(6)} vs EMA ${EMA_SLOW} ${r.ema200.toPrecision(6)}`}
-      detail={`EMA ${EMA_FAST} ${bull ? ">" : "<"} EMA ${EMA_SLOW} · price ${r.closedPrice > r.ema200 ? "above" : "below"} EMA ${EMA_SLOW}`}
+      detail={`EMA ${EMA_FAST} ${bull ? ">" : "<"} EMA ${EMA_SLOW}`}
     >
       <Badge tone={sideTone(bull)} met={r.criteria.ema}>
         {bull ? "↑ Bullish stack" : "↓ Bearish stack"}
       </Badge>
-      {!r.priceWithStack && (
-        <Badge tone="warn">
-          Price {bull ? "below" : "above"} EMA {EMA_SLOW}
-        </Badge>
-      )}
-      {freshCross && (
-        <Badge tone="warn">
-          {r.emaCrossSide === "LONG" ? "Golden cross" : "Death cross"} ·{" "}
-          {r.emaCrossBarsAgo === 0 ? "last candle" : `${r.emaCrossBarsAgo! + 1}c ago`}
-        </Badge>
-      )}
     </Cell>
   );
 }
 
-function rsiLabel(rsi: number): { label: string; tone: Tone } {
-  if (rsi >= 70) return { label: "Overbought", tone: "warn" };
-  if (rsi > RSI_NEUTRAL_HI) return { label: "Strong", tone: "muted" };
-  if (rsi >= RSI_NEUTRAL_LO) return { label: "Neutral", tone: "calm" };
-  if (rsi > 30) return { label: "Weak", tone: "muted" };
-  return { label: "Oversold", tone: "warn" };
-}
-
-function RsiCell({ r }: { r: Row }) {
-  const { label, tone } = rsiLabel(r.rsi);
+function KstCell({ r }: { r: Row }) {
   return (
     <Cell
-      title={`RSI(${RSI_LENGTH}) — neutral is ${RSI_NEUTRAL_LO}–${RSI_NEUTRAL_HI}`}
-      detail={`RSI ${r.rsi.toFixed(1)}`}
+      title={`KST ${r.kst.toFixed(3)} vs signal ${r.kstSignal.toFixed(3)}`}
+      detail={`${r.kst.toFixed(2)} vs ${r.kstSignal.toFixed(2)}`}
     >
-      <Badge tone={tone} met={r.criteria.rsi}>
-        {label}
+      <Badge tone={sideTone(r.kstAbove)} met={r.criteria.kst}>
+        {r.kstAbove ? "↑ Above signal" : "↓ Below signal"}
+      </Badge>
+    </Cell>
+  );
+}
+
+function StochCell({ r }: { r: Row }) {
+  const rising = r.stochK > r.stochD;
+  const below = r.stochK < STOCH_MID;
+  return (
+    <Cell
+      title={`Stoch RSI(${STOCH_K}, ${STOCH_D}, ${STOCH_RSI_LENGTH}, ${STOCH_LENGTH}) — long: %K > %D, short: %K < %D, long %K < ${STOCH_MID}, short %K > ${STOCH_MID}`}
+      detail={`K ${r.stochK.toFixed(1)} · D ${r.stochD.toFixed(1)}`}
+    >
+      <Badge tone={r.criteria.stoch ? sideTone(rising) : "muted"} met={r.criteria.stoch}>
+        K {rising ? ">" : "<"} D, {below ? "<" : ">"} {STOCH_MID}
       </Badge>
     </Cell>
   );
@@ -432,11 +443,11 @@ function RsiCell({ r }: { r: Row }) {
 
 function NearCell({ r }: { r: Row }) {
   const t = r.touches[0];
-  const above = t.distanceAtr >= 0;
+  const above = t.distancePct >= 0;
   return (
     <Cell
-      title={`Near = close within ${NEAR_ATR} ATR(${ATR_LENGTH}) of EMA ${EMA_FAST} or ${EMA_SLOW}`}
-      detail={`${Math.abs(t.distanceAtr).toFixed(2)} ATR ${above ? "above" : "below"}`}
+      title={`Near = close within ${NEAR_PCT}% of EMA ${EMA_FAST} or ${EMA_SLOW}, above it for a long and below it for a short`}
+      detail={`${Math.abs(t.distancePct).toFixed(2)}% ${above ? "above" : "below"} EMA ${t.length}`}
     >
       <Badge tone={r.criteria.near ? "calm" : "muted"} met={r.criteria.near}>
         {r.criteria.near ? `On EMA ${t.length}` : `Away from EMA ${t.length}`}
@@ -446,9 +457,9 @@ function NearCell({ r }: { r: Row }) {
 }
 
 const CRITERION_CELL: Record<Criterion, (props: { r: Row }) => React.ReactNode> = {
-  kst: KstCell,
   ema: EmaCell,
-  rsi: RsiCell,
+  kst: KstCell,
+  stoch: StochCell,
   near: NearCell,
 };
 
@@ -496,40 +507,10 @@ function ContextCell({ r }: { r: Row }) {
   );
 }
 
-/** What disagrees with what, in words. */
-function ConflictCell({ r }: { r: Row }) {
-  const word = (bull: boolean) => (bull ? "bullish" : "bearish");
-  return (
-    <span className="inline-flex flex-col gap-1.5">
-      {r.conflict.kstVsEma && r.kstCrossSide && r.kstBarsAgo != null && (
-        <Cell
-          title="Fresh KST cross against the EMA 50/200 stack"
-          detail={`KST crossed ${candlesAgo(r.kstBarsAgo)}`}
-        >
-          <Badge tone="warn">
-            KST {word(r.kstCrossSide === "LONG")} vs EMA {word(r.ema50 >= r.ema200)}
-          </Badge>
-        </Cell>
-      )}
-      {r.conflict.emaVsKst && r.emaCrossSide && r.emaCrossBarsAgo != null && (
-        <Cell
-          title="Fresh EMA 50/200 cross with KST on the other side of its signal"
-          detail={`EMAs crossed ${candlesAgo(r.emaCrossBarsAgo)}`}
-        >
-          <Badge tone="warn">
-            {r.emaCrossSide === "LONG" ? "Golden cross" : "Death cross"} vs KST{" "}
-            {word(r.kstAbove)}
-          </Badge>
-        </Cell>
-      )}
-    </span>
-  );
-}
-
 const HEADER: Record<Criterion, string> = {
-  kst: "KST cross",
-  ema: "EMA trend",
-  rsi: "RSI",
+  ema: "EMA 50/200",
+  kst: "KST",
+  stoch: "Stoch RSI",
   near: "Price vs EMA",
 };
 
@@ -540,7 +521,7 @@ function SetupTable({
   total,
   subtitle,
   empty,
-  showScore,
+  showSignal,
 }: {
   title: string;
   badgeClass: string;
@@ -548,10 +529,10 @@ function SetupTable({
   total: number;
   subtitle: string;
   empty: string;
-  showScore: boolean;
+  showSignal: boolean;
 }) {
   const longs = rows.filter((r) => r.side === "LONG").length;
-  const columns = 10 + (showScore ? 1 : 0);
+  const columns = 10 + (showSignal ? 1 : 0);
   return (
     <div className="bg-gray-900 rounded-3xl shadow-2xl p-8">
       <div className="mb-6 flex flex-wrap items-baseline gap-x-4 gap-y-2">
@@ -573,7 +554,8 @@ function SetupTable({
               <TH>#</TH>
               <TH>Pair</TH>
               <TH>Side</TH>
-              {showScore && <TH>Conflict</TH>}
+              {showSignal && <TH>EKS signal</TH>}
+              <TH>Score</TH>
               {CRITERIA.map((c) => (
                 <TH key={c}>{HEADER[c]}</TH>
               ))}
@@ -594,11 +576,14 @@ function SetupTable({
                 <td className="py-4">
                   <SidePill side={r.side} />
                 </td>
-                {showScore && (
+                {showSignal && (
                   <td className="py-4">
-                    <ConflictCell r={r} />
+                    <SignalCell r={r} />
                   </td>
                 )}
+                <td className="py-4">
+                  <ScoreCell r={r} />
+                </td>
                 {CRITERIA.map((c) => (
                   <td key={c} className="py-4">
                     {CRITERION_CELL[c]({ r })}
@@ -684,8 +669,10 @@ export default async function TrendPullbackScanner() {
               Binance Futures {INTERVAL_LABEL} Trend Pullback Scanner
             </h1>
             <p className="text-gray-400">
-              Recent KST cross • EMA {EMA_FAST}/{EMA_SLOW} aligned • RSI
-              neutral • price near an EMA • liquid and moving coins only
+              EKS: EMA {EMA_FAST}/{EMA_SLOW} trend • KST with it • Stoch
+              RSI aligned, %K on the near side of {STOCH_MID} • price on an
+              EMA • plus Composite Score BUY/SELL • liquid and moving coins
+              only
             </p>
             <p className="mt-2 text-sm text-gray-500">
               Every reading is on the last closed {INTERVAL_LABEL} candle •
@@ -710,35 +697,38 @@ export default async function TrendPullbackScanner() {
         </div>
 
         <SetupTable
-          title="🎯 All criteria"
+          title="🎯 Signals"
           badgeClass="bg-emerald-500/20 text-emerald-300"
           rows={result.full}
           total={result.fullTotal}
-          subtitle="KST cross + EMA trend + RSI neutral + near EMA • most tradable first"
-          empty="No coin meets all four criteria on this close"
-          showScore={false}
+          subtitle={`EKS signal or Score BUY/SELL within the last ${SIGNAL_BARS} closed candles • most tradable first`}
+          empty={`No signal in the last ${SIGNAL_BARS} closed candles`}
+          showSignal
         />
 
         <SetupTable
-          title="👀 Partial — KST vs EMA"
+          title="👀 One condition short"
           badgeClass="bg-amber-500/20 text-amber-300"
           rows={result.partial}
           total={result.partialTotal}
-          subtitle={`Fresh KST cross against the EMA stack, or EMA ${EMA_FAST}/${EMA_SLOW} cross in the last ${EMA_CROSS_BARS} candles with KST the other way • side = the fresh signal`}
-          empty="No KST / EMA disagreements on this close"
-          showScore
+          subtitle="No fresh signal; three of four EKS conditions hold on the last close • the unringed badge is the missing one"
+          empty="No coin is one condition away on this close"
+          showSignal={false}
         />
 
         <p className="text-center text-xs text-gray-500">
-          KST({KST_ROC.join(" ")} / {KST_SMA.join(" ")} / {KST_SIGNAL}) crossed
-          its signal within the last {KST_CROSS_BARS} closed candles and that
-          is still the latest cross • 1H context: compression (ADX
-          &lt; 20, BB width in bottom 20%, RSI 40–60; loaded after{" "}
-          {COMP_MIN_BARS} bars) and CEB-X breakouts / fakeouts from the last{" "}
-          {CEB_RECENT_BARS} closed hours • EMA {EMA_FAST} and the close above (long) /
-          below (short) EMA {EMA_SLOW} • RSI({RSI_LENGTH}) {RSI_NEUTRAL_LO}–
-          {RSI_NEUTRAL_HI} • close within {NEAR_ATR} ATR({ATR_LENGTH}) of EMA{" "}
-          {EMA_FAST} or {EMA_SLOW} • Side = recent KST cross, else EMA stack •
+          Long: EMA {EMA_FAST} &gt; EMA {EMA_SLOW}, KST({KST_ROC.join(" ")} /{" "}
+          {KST_SMA.join(" ")} / {KST_SIGNAL}) above its signal, Stoch RSI %K
+          &gt; %D and %K &lt; {STOCH_MID} (short: %K &lt; %D, %K &gt; {STOCH_MID}), close 0–{NEAR_PCT}% above EMA{" "}
+          {EMA_FAST} or {EMA_SLOW}; short is the mirror • Signal = first
+          closed candle all four hold, shown for {SIGNAL_BARS} candles •
+          Score = 100 × (0.4 trend + 0.4 KST momentum + 0.2 Stoch RSI) ×
+          RVOL factor; BUY = cross above +{CS_ENTRY} with score over its
+          line, RVOL ≥ {CS_MIN_RVOL}, close above EMA 50, %K &lt; 80 (SELL
+          mirrored), through the Pine position state machine • 1H
+          context: compression (ADX &lt; 20, BB width in bottom 20%, RSI
+          40–60; loaded after {COMP_MIN_BARS} bars) and CEB-X breakouts /
+          fakeouts from the last {CEB_RECENT_BARS} closed hours •
           Filter: 24h volume ≥ ${(SCAN_MIN_VOLUME / 1_000_000).toFixed(0)}M and
           ATR% {MIN_VOL_RATIO}×–{MAX_VOL_RATIO}× the scan median (
           {result.medianAtrPercent.toFixed(2)}%) — {result.filteredOut} of{" "}
