@@ -221,16 +221,12 @@ async function scan(): Promise<ScanResult> {
   }
 
   const byTradability = (a: Base, b: Base) => b.tradability.score - a.tradability.score;
-  // Signals = an EKS signal or a Composite Score BUY / SELL on one of the
-  // last SIGNAL_BARS closes.
-  const full = rows
-    .filter((r) => r.signal || r.composite.signal)
-    .sort(byTradability);
-  // Partial = no fresh signal, one EKS condition short of one on the last close.
+  // Signals = a Composite Score BUY / SELL on one of the last SIGNAL_BARS
+  // closes — the only triangle the indicator draws.
+  const full = rows.filter((r) => r.composite.signal).sort(byTradability);
+  // Partial = no fresh signal, three of four EKS conditions on the last close.
   const partial = rows
-    .filter(
-      (r) => !r.signal && !r.composite.signal && r.met === CRITERIA.length - 1,
-    )
+    .filter((r) => !r.composite.signal && r.met === CRITERIA.length - 1)
     .sort(byTradability);
 
   // 1h compression + CEB-X badges, only for the rows that get shown, off the
@@ -357,25 +353,6 @@ const candlesAgo = (barsAgo: number) =>
   barsAgo === 0 ? "on the last candle" : `${barsAgo + 1} candles ago`;
 
 const sideTone = (bullish: boolean): Tone => (bullish ? "bull" : "bear");
-
-/** The Pine triangle: when it fired, and whether all four still hold. */
-function SignalCell({ r }: { r: Row }) {
-  const s = r.signal;
-  if (!s) return <span className="text-xs text-gray-600">—</span>;
-  const agrees = r.composite.signal?.side === s.side;
-  return (
-    <Cell
-      title={`All four conditions turned true ${candlesAgo(s.barsAgo)} (counts within ${SIGNAL_BARS})`}
-      detail={candlesAgo(s.barsAgo)}
-    >
-      <Badge tone={sideTone(s.side === "LONG")} met>
-        {s.side === "LONG" ? "● EKS long" : "● EKS short"}
-      </Badge>
-      {agrees && <Badge tone="calm">+ Score agrees</Badge>}
-      {!s.holding && <Badge tone="warn">Lapsed since</Badge>}
-    </Cell>
-  );
-}
 
 /** PART B: score now, vs its signal line, and a fresh BUY / SELL if any. */
 function ScoreCell({ r }: { r: Row }) {
@@ -521,7 +498,6 @@ function SetupTable({
   total,
   subtitle,
   empty,
-  showSignal,
 }: {
   title: string;
   badgeClass: string;
@@ -529,10 +505,9 @@ function SetupTable({
   total: number;
   subtitle: string;
   empty: string;
-  showSignal: boolean;
 }) {
   const longs = rows.filter((r) => r.side === "LONG").length;
-  const columns = 10 + (showSignal ? 1 : 0);
+  const columns = 10;
   return (
     <div className="bg-gray-900 rounded-3xl shadow-2xl p-8">
       <div className="mb-6 flex flex-wrap items-baseline gap-x-4 gap-y-2">
@@ -554,7 +529,6 @@ function SetupTable({
               <TH>#</TH>
               <TH>Pair</TH>
               <TH>Side</TH>
-              {showSignal && <TH>EKS signal</TH>}
               <TH>Score</TH>
               {CRITERIA.map((c) => (
                 <TH key={c}>{HEADER[c]}</TH>
@@ -576,11 +550,6 @@ function SetupTable({
                 <td className="py-4">
                   <SidePill side={r.side} />
                 </td>
-                {showSignal && (
-                  <td className="py-4">
-                    <SignalCell r={r} />
-                  </td>
-                )}
                 <td className="py-4">
                   <ScoreCell r={r} />
                 </td>
@@ -669,10 +638,9 @@ export default async function TrendPullbackScanner() {
               Binance Futures {INTERVAL_LABEL} Trend Pullback Scanner
             </h1>
             <p className="text-gray-400">
-              EKS: EMA {EMA_FAST}/{EMA_SLOW} trend • KST with it • Stoch
-              RSI aligned, %K on the near side of {STOCH_MID} • price on an
-              EMA • plus Composite Score BUY/SELL • liquid and moving coins
-              only
+              Composite Score BUY/SELL with KST agreeing • EKS context: EMA{" "}
+              {EMA_FAST}/{EMA_SLOW} trend, KST, Stoch RSI, price on an EMA •
+              liquid and moving coins only
             </p>
             <p className="mt-2 text-sm text-gray-500">
               Every reading is on the last closed {INTERVAL_LABEL} candle •
@@ -701,9 +669,8 @@ export default async function TrendPullbackScanner() {
           badgeClass="bg-emerald-500/20 text-emerald-300"
           rows={result.full}
           total={result.fullTotal}
-          subtitle={`EKS signal or Score BUY/SELL within the last ${SIGNAL_BARS} closed candles • most tradable first`}
+          subtitle={`Score BUY/SELL within the last ${SIGNAL_BARS} closed candles • most tradable first`}
           empty={`No signal in the last ${SIGNAL_BARS} closed candles`}
-          showSignal
         />
 
         <SetupTable
@@ -713,19 +680,18 @@ export default async function TrendPullbackScanner() {
           total={result.partialTotal}
           subtitle="No fresh signal; three of four EKS conditions hold on the last close • the unringed badge is the missing one"
           empty="No coin is one condition away on this close"
-          showSignal={false}
         />
 
         <p className="text-center text-xs text-gray-500">
           Long: EMA {EMA_FAST} &gt; EMA {EMA_SLOW}, KST({KST_ROC.join(" ")} /{" "}
           {KST_SMA.join(" ")} / {KST_SIGNAL}) above its signal, Stoch RSI %K
           &gt; %D and %K &lt; {STOCH_MID} (short: %K &lt; %D, %K &gt; {STOCH_MID}), close 0–{NEAR_PCT}% above EMA{" "}
-          {EMA_FAST} or {EMA_SLOW}; short is the mirror • Signal = first
-          closed candle all four hold, shown for {SIGNAL_BARS} candles •
+          {EMA_FAST} or {EMA_SLOW}; short is the mirror •
           Score = 100 × (0.4 trend + 0.4 KST momentum + 0.2 Stoch RSI) ×
           RVOL factor; BUY = cross above +{CS_ENTRY} with score over its
-          line, RVOL ≥ {CS_MIN_RVOL}, close above EMA 50, %K &lt; 80 (SELL
-          mirrored), through the Pine position state machine • 1H
+          line, RVOL ≥ {CS_MIN_RVOL}, close above EMA 50, %K &lt; 80, KST
+          above its signal (SELL mirrored), shown for {SIGNAL_BARS}
+          candles, through the Pine position state machine • 1H
           context: compression (ADX &lt; 20, BB width in bottom 20%, RSI
           40–60; loaded after {COMP_MIN_BARS} bars) and CEB-X breakouts /
           fakeouts from the last {CEB_RECENT_BARS} closed hours •

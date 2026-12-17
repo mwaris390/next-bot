@@ -13,6 +13,10 @@
 // simulation because they decide when a position exits — they are never shown
 // (the user places stops on the chart).
 //
+// BUY / SELL also need the pane KST (PART A's 8 12 18 24 / signal 7, passed in
+// by the caller — not the score's own 10 15 20 30 KST) on the trade's side of
+// its signal: Pine's "Require KST direction" input, on by default.
+//
 // Callers pass CLOSED bars only (forming candle already dropped). The HTF
 // filter is off by default in the Pine script, so it isn't ported.
 
@@ -117,6 +121,9 @@ export function compositeScore(
   lows: number[],
   closes: number[],
   volumes: number[],
+  /** PART A's KST and its signal line, aligned with `closes`. */
+  paneKst: number[],
+  paneKstSig: number[],
   withinBars: number,
 ): CompositeScore | null {
   const n = closes.length;
@@ -212,13 +219,15 @@ export function compositeScore(
       score[i] > sigLine[i] &&
       volOk[i] &&
       closes[i] > emaLine[i] &&
-      stochK[i] < CS_K_MAX_LONG;
+      stochK[i] < CS_K_MAX_LONG &&
+      paneKst[i] > paneKstSig[i];
     const shortSetup =
       crossUnder(i, score, neg) &&
       score[i] < sigLine[i] &&
       volOk[i] &&
       closes[i] < emaLine[i] &&
-      stochK[i] > CS_K_MIN_SHORT;
+      stochK[i] > CS_K_MIN_SHORT &&
+      paneKst[i] < paneKstSig[i];
 
     const longCoolOk = lastLongExit === null || i - lastLongExit >= CS_COOLDOWN;
     const shortCoolOk = lastShortExit === null || i - lastShortExit >= CS_COOLDOWN;

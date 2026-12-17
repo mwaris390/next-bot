@@ -37,6 +37,10 @@ sma3L    = input.int(8,  "SMA Length #3", minval = 1, group = grpKst, display = 
 sma4L    = input.int(12, "SMA Length #4", minval = 1, group = grpKst, display = display.none)
 kstSigL  = input.int(7,  "Signal Length", minval = 1, group = grpKst, display = display.none)
 
+grpBand   = "KST · Bands"
+outerBand = input.float(70, "Outer band (±)", minval = 0, step = 5, group = grpBand, display = display.none)
+innerBand = input.float(40, "Inner band (±)", minval = 0, step = 5, group = grpBand, display = display.none)
+
 grpStoch = "EKS · Stoch RSI"
 smoothK  = input.int(3,  "K",            minval = 1, group = grpStoch, display = display.none)
 smoothD  = input.int(3,  "D",            minval = 1, group = grpStoch, display = display.none)
@@ -99,19 +103,21 @@ shortCond = emaFast < emaSlow and kst < kstSig and k < d and k > stochMid and ne
 longSignal  = firstOnly ? longCond  and not longCond[1]  : longCond
 shortSignal = firstOnly ? shortCond and not shortCond[1] : shortCond
 
-// EKS signals — shown in the indicator pane only (not on candles)
-plotshape(longSignal,  "EKS Long",  shape.circle, location.bottom, #6EE787, size = size.tiny, display = display.pane)
-plotshape(shortSignal, "EKS Short", shape.circle, location.top,    #E04B4F, size = size.tiny, display = display.pane)
+// Status line shows: EMAs, KST, KST signal, RSI, ADX. Others hidden (display.none).
+plot(kst,    "KST",        color = #45998A, linewidth = 2)   // drawn in pane
+plot(kstSig, "KST Signal", color = #D63A67, linewidth = 1)   // drawn in pane
 
-// Values on status line only (not drawn)
-plot(kst,    "KST",        color = #45998A, display = display.status_line)
-plot(kstSig, "KST Signal", color = #D63A67, display = display.status_line)
-plot(k,      "Stoch %K",   color = #5BB8D4, display = display.status_line)
-plot(d,      "Stoch %D",   color = #8E2FA8, display = display.status_line)
+hline( outerBand, "Upper outer band", color = color.new(color.green, 50), linestyle = hline.style_dotted)
+hline( innerBand, "Upper inner band", color = color.new(color.green, 30), linestyle = hline.style_dashed)
+hline( 0,         "Zero",             color = color.gray)
+hline(-innerBand, "Lower inner band", color = color.new(color.red, 30),   linestyle = hline.style_dashed)
+hline(-outerBand, "Lower outer band", color = color.new(color.red, 50),   linestyle = hline.style_dotted)
+plot(k,      "Stoch %K",   color = #5BB8D4, display = display.none)
+plot(d,      "Stoch %D",   color = #8E2FA8, display = display.none)
 plot(rsi,    "RSI",        color = color.white, linewidth = 2, display = display.status_line)
 plot(adx,    "ADX",        color = color.yellow, display = display.status_line)
-plot((close - emaFast) / emaFast * 100, "Dist EMA50 %",  color = color.gray,   display = display.status_line)
-plot((close - emaSlow) / emaSlow * 100, "Dist EMA200 %", color = color.silver, display = display.status_line)
+plot((close - emaFast) / emaFast * 100, "Dist EMA50 %",  color = color.gray,   display = display.none)
+plot((close - emaSlow) / emaSlow * 100, "Dist EMA200 %", color = color.silver, display = display.none)
 
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -155,6 +161,7 @@ sigLen      = input.int(5, "Score signal line (EMA)", display = display.none, gr
 cooldown    = input.int(3, "Cooldown bars after exit", minval = 0, display = display.none, group = "Score · Signals")
 allowShort  = input.bool(true, "Allow short signals", display = display.none, group = "Score · Signals")
 showOnPrice = input.bool(true, "Show signals on price chart", display = display.none, group = "Score · Signals")
+kstAgree    = input.bool(true, "Require KST direction (BUY: KST > signal, SELL: KST < signal)", display = display.none, group = "Score · Signals")
 
 riskAtrLen = input.int(14, "ATR length", display = display.none, group = "Score · Risk")
 slMult     = input.float(1.5, "Stop loss (× ATR)",   step = 0.1, display = display.none, group = "Score · Risk")
@@ -221,8 +228,12 @@ crossUpZero   = ta.crossover(score,  0)
 crossDownSig  = ta.crossunder(score, sigLine)
 crossUpSig    = ta.crossover(score,  sigLine)
 
-longSetup  = crossUpThr and score > sigLine and volOk and close > emaLine and stochK < kMaxLong and htfLongOk
-shortSetup = allowShort and crossDownThr and score < sigLine and volOk and close < emaLine and stochK > kMinShort and htfShortOk
+// KST direction filter (uses the KST shown in the pane)
+kstLongOk  = not kstAgree or kst > kstSig
+kstShortOk = not kstAgree or kst < kstSig
+
+longSetup  = crossUpThr and score > sigLine and volOk and close > emaLine and stochK < kMaxLong and htfLongOk and kstLongOk
+shortSetup = allowShort and crossDownThr and score < sigLine and volOk and close < emaLine and stochK > kMinShort and htfShortOk and kstShortOk
 
 // ─────────────────────────────────────────────────────────────
 // Position state machine (simulated, on bar close)
@@ -302,27 +313,17 @@ else if shortSetup and shortCoolOk and pos >= 0
     lastSignal := "SELL @ " + str.tostring(close, format.mintick)
 
 // ─────────────────────────────────────────────────────────────
-// Plots — score pane
+// Pane: score values on status line only
 // ─────────────────────────────────────────────────────────────
 scoreColor = color.from_gradient(score, -100, 100, color.red, color.lime)
-plot(score,   "Score",       color = scoreColor, linewidth = 2)
-plot(sigLine, "Signal line", color = color.orange)
-
-hline( strongLevel, "Strong +", color = color.new(color.green, 50), linestyle = hline.style_dotted)
-hline( entryThr,    "Entry +",  color = color.new(color.green, 30), linestyle = hline.style_dashed)
-hline( 0,           "Zero",     color = color.gray)
-hline(-entryThr,    "Entry -",  color = color.new(color.red, 30),   linestyle = hline.style_dashed)
-hline(-strongLevel, "Strong -", color = color.new(color.red, 50),   linestyle = hline.style_dotted)
+plot(score,   "Score",       color = scoreColor,   display = display.none)
+plot(sigLine, "Signal line", color = color.orange, display = display.none)
 
 bgcolor(score >= strongLevel ? color.new(color.green, 88) : score <= -strongLevel ? color.new(color.red, 88) : na)
 
-plotshape(buyNow,       "BUY (pane)",        shape.triangleup,   location.bottom, color.lime, size = size.small)
-plotshape(sellNow,      "SELL (pane)",       shape.triangledown, location.top,    color.red,  size = size.small)
-plotshape(exitLongNow,  "Exit long (pane)",  shape.xcross,       location.top,    color.new(color.lime, 30), size = size.tiny)
-plotshape(exitShortNow, "Exit short (pane)", shape.xcross,       location.bottom, color.new(color.red,  30), size = size.tiny)
 
 // ─────────────────────────────────────────────────────────────
 // Plots — price chart (BUY / SELL triangles)
 // ─────────────────────────────────────────────────────────────
-plotshape(showOnPrice and buyNow,  "BUY",  shape.triangleup,   location.belowbar, color.lime, size = size.small, force_overlay = true)
-plotshape(showOnPrice and sellNow, "SELL", shape.triangledown, location.abovebar, color.red,  size = size.small, force_overlay = true)
+plotshape(showOnPrice and buyNow,  "BUY",  shape.triangleup,   location.belowbar, color.lime, size = size.small, display = display.pane, force_overlay = true)
+plotshape(showOnPrice and sellNow, "SELL", shape.triangledown, location.abovebar, color.red,  size = size.small, display = display.pane, force_overlay = true)

@@ -3,7 +3,8 @@
 // indicator.pine ("EKS Signals + Composite Score").
 //
 // PART A (EKS) is below; PART B (the composite score and its BUY / SELL state
-// machine) lives in ./composite-score and rides along on every reading.
+// machine) lives in ./composite-score. As on the chart, only PART B's BUY /
+// SELL is a signal; PART A's four conditions are shown as context badges.
 //
 // Four conditions, all read off closed candles:
 //
@@ -16,13 +17,12 @@
 //           NEAR_PCT % of it: at or just above for a long, at or just below for
 //           a short.
 //
-// A SIGNAL is the Pine triangle: the first closed candle on which all four
-// hold (the candle before did not). It counts for SIGNAL_BARS closed candles
-// — older than that and the entry is gone.
+// A SIGNAL is the Score BUY / SELL triangle. It counts for SIGNAL_BARS closed
+// candles — older than that and the entry is gone.
 //
 // A coin's side is its signal's side when it has one, otherwise the side its
 // EMAs are stacked on. The page puts fresh signals in the first table and
-// coins one condition short of a signal in the second.
+// coins three of four EKS conditions in the second.
 //
 // The 1h compression and CEB-X read (./hourly-context) ride along as badges —
 // context only, never a gate.
@@ -104,20 +104,10 @@ export interface EmaTouch {
   distancePct: number;
 }
 
-export interface Signal {
-  side: Side;
-  /** Closed candles since it fired (0 = the last closed one). */
-  barsAgo: number;
-  /** All four conditions still hold on the last closed candle. */
-  holding: boolean;
-}
-
 export interface Reading {
   side: Side;
   /** Each condition, for `side`, on the last closed candle. */
   criteria: Record<Criterion, boolean>;
-  /** The latest signal from the last SIGNAL_BARS closed candles, if any. */
-  signal: Signal | null;
   /** PART B: composite score, its signal line, and the latest BUY / SELL. */
   composite: CompositeScore;
   /** KST above its signal right now. */
@@ -226,26 +216,10 @@ export function evaluate(klines: any[]): Reading | null {
           near: near(ema50[i]) || near(ema200[i]),
         };
   };
-  const allAt = (side: Side, i: number) =>
-    i >= 0 && CRITERIA.every((c) => conditionsAt(side, i)[c]);
-
-  // The Pine triangle: first candle of the condition. Newest first.
-  let signal: Signal | null = null;
-  for (let ago = 0; ago < SIGNAL_BARS && !signal; ago++) {
-    const i = last - ago;
-    for (const side of ["LONG", "SHORT"] as const) {
-      if (allAt(side, i) && !allAt(side, i - 1)) {
-        signal = { side, barsAgo: ago, holding: allAt(side, last) };
-        break;
-      }
-    }
-  }
-
-  const composite = compositeScore(highs, lows, closes, volumes, SIGNAL_BARS);
+  const composite = compositeScore(highs, lows, closes, volumes, kst, kstSig, SIGNAL_BARS);
   if (!composite) return null;
 
   const side: Side =
-    signal?.side ??
     composite.signal?.side ??
     (ema50[last] >= ema200[last] ? "LONG" : "SHORT");
 
@@ -261,7 +235,6 @@ export function evaluate(klines: any[]): Reading | null {
   return {
     side,
     criteria: conditionsAt(side, last),
-    signal,
     composite,
     kstAbove: kst[last] > kstSig[last],
     kstBarsAgo: cross.barsSince,
