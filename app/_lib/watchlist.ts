@@ -22,7 +22,7 @@
 //
 // A coin's side is its signal's side when it has one, otherwise the side its
 // EMAs are stacked on. The page puts fresh signals in the first table and
-// coins three of four EKS conditions in the second.
+// fresh 4h MACD crosses (./macd-cross) in the second.
 //
 // The 1h compression and CEB-X read (./hourly-context) ride along as badges —
 // context only, never a gate.
@@ -106,8 +106,8 @@ export interface EmaTouch {
 
 export interface Reading {
   side: Side;
-  /** Each condition, for `side`, on the last closed candle. */
-  criteria: Record<Criterion, boolean>;
+  /** Each condition, for either side, on the last closed candle. */
+  criteriaFor: Record<Side, Record<Criterion, boolean>>;
   /** PART B: composite score, its signal line, and the latest BUY / SELL. */
   composite: CompositeScore;
   /** KST above its signal right now. */
@@ -234,7 +234,10 @@ export function evaluate(klines: any[]): Reading | null {
 
   return {
     side,
-    criteria: conditionsAt(side, last),
+    criteriaFor: {
+      LONG: conditionsAt("LONG", last),
+      SHORT: conditionsAt("SHORT", last),
+    },
     composite,
     kstAbove: kst[last] > kstSig[last],
     kstBarsAgo: cross.barsSince,

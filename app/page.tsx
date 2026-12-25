@@ -48,6 +48,18 @@ import {
   COMP_MIN_BARS,
 } from "./_lib/hourly-context";
 import {
+  MACD_CANDLE_MS,
+  MACD_CROSS_BARS,
+  MACD_FAST,
+  MACD_INTERVAL,
+  MACD_INTERVAL_LABEL,
+  MACD_KLINE_LIMIT,
+  MACD_SIGNAL,
+  MACD_SLOW,
+  type MacdCross,
+  macdCross,
+} from "./_lib/macd-cross";
+import {
   type Tradability,
   VOL_GOOD_LO,
   VOL_WILD,
@@ -69,6 +81,7 @@ function ttlUntilClose(periodMs: number): number {
   return periodMs - (Date.now() % periodMs) + CANDLE_CACHE_GRACE_MS;
 }
 const candleTtlMs = () => ttlUntilClose(CANDLE_MS);
+const macdTtlMs = () => ttlUntilClose(MACD_CANDLE_MS);
 // The BTC card keeps its own 1h clock (see ./_lib/btc-momentum).
 const BTC_CANDLE_MS = 60 * 60_000;
 
@@ -91,15 +104,18 @@ const MAX_VOL_RATIO = VOL_WILD;
 
 type Row = Reading & {
   symbol: string;
-  met: number;
+  /** Each condition, for this row's `side`. */
+  criteria: Record<Criterion, boolean>;
   tradability: Tradability;
+  /** Fresh 4H MACD cross; only set on the MACD table's rows. */
+  macd: MacdCross | null;
 } & HourlyContext;
 
 interface ScanResult {
   full: Row[];
-  partial: Row[];
+  crossed: Row[];
   fullTotal: number;
-  partialTotal: number;
+  crossedTotal: number;
   filteredOut: number;
   market: MarketStats;
   medianAtrPercent: number;
@@ -216,18 +232,37 @@ async function scan(): Promise<ScanResult> {
       filteredOut += 1;
       continue;
     }
-    const met = CRITERIA.filter((c) => reading.criteria[c]).length;
-    rows.push({ ...reading, symbol, met, tradability: t });
+    rows.push({
+      ...reading,
+      symbol,
+      criteria: reading.criteriaFor[reading.side],
+      tradability: t,
+      macd: null,
+    });
   }
 
   const byTradability = (a: Base, b: Base) => b.tradability.score - a.tradability.score;
   // Signals = a Composite Score BUY / SELL on one of the last SIGNAL_BARS
   // closes — the only triangle the indicator draws.
   const full = rows.filter((r) => r.composite.signal).sort(byTradability);
-  // Partial = no fresh signal, three of four EKS conditions on the last close.
-  const partial = rows
-    .filter((r) => !r.composite.signal && r.met === CRITERIA.length - 1)
-    .sort(byTradability);
+  // Crossed = MACD through its signal line on one of the last MACD_CROSS_BARS
+  // closed 4h candles. The row takes the cross's side; newest cross first.
+  const macd = await fetchEach(
+    rows.map((r) => r.symbol),
+    MACD_INTERVAL,
+    MACD_KLINE_LIMIT,
+    macdTtlMs,
+    macdCross,
+  );
+  rateLimited ||= macd.rateLimited;
+  const crossed = rows
+    .flatMap((r) => {
+      const cross = macd.results.get(r.symbol);
+      if (!cross) return [];
+      const { side } = cross;
+      return [{ ...r, side, criteria: r.criteriaFor[side], macd: cross }];
+    })
+    .sort((a, b) => a.macd.barsAgo - b.macd.barsAgo || byTradability(a, b));
 
   // 1h compression + CEB-X badges, only for the rows that get shown, off the
   // 1h series already in cache.
@@ -246,16 +281,16 @@ async function scan(): Promise<ScanResult> {
     }
     return out;
   };
-  const [fullShown, partialShown] = await Promise.all([
+  const [fullShown, crossedShown] = await Promise.all([
     withContext(full.slice(0, DISPLAY_LIMIT)),
-    withContext(partial.slice(0, DISPLAY_LIMIT)),
+    withContext(crossed.slice(0, DISPLAY_LIMIT)),
   ]);
 
   return {
     full: fullShown,
-    partial: partialShown,
+    crossed: crossedShown,
     fullTotal: full.length,
-    partialTotal: partial.length,
+    crossedTotal: crossed.length,
     filteredOut,
     market,
     medianAtrPercent,
@@ -433,6 +468,24 @@ function NearCell({ r }: { r: Row }) {
   );
 }
 
+function MacdCell({ cross }: { cross: MacdCross }) {
+  const up = cross.side === "LONG";
+  return (
+    <Cell
+      title={`${MACD_INTERVAL_LABEL} MACD(${MACD_FAST}, ${MACD_SLOW}, ${MACD_SIGNAL}) ${cross.macd.toPrecision(4)} vs signal ${cross.signal.toPrecision(4)}`}
+      detail={
+        cross.barsAgo === 0
+          ? `last closed ${MACD_INTERVAL_LABEL} candle`
+          : `${cross.barsAgo + 1} ${MACD_INTERVAL_LABEL} candles ago`
+      }
+    >
+      <Badge tone={sideTone(up)} met>
+        {up ? "↑ Crossed above" : "↓ Crossed below"}
+      </Badge>
+    </Cell>
+  );
+}
+
 const CRITERION_CELL: Record<Criterion, (props: { r: Row }) => React.ReactNode> = {
   ema: EmaCell,
   kst: KstCell,
@@ -498,6 +551,7 @@ function SetupTable({
   total,
   subtitle,
   empty,
+  showMacd = false,
 }: {
   title: string;
   badgeClass: string;
@@ -505,9 +559,11 @@ function SetupTable({
   total: number;
   subtitle: string;
   empty: string;
+  /** Adds the 4H MACD cross column. */
+  showMacd?: boolean;
 }) {
   const longs = rows.filter((r) => r.side === "LONG").length;
-  const columns = 10;
+  const columns = 8 + CRITERIA.length + (showMacd ? 1 : 0);
   return (
     <div className="bg-gray-900 rounded-3xl shadow-2xl p-8">
       <div className="mb-6 flex flex-wrap items-baseline gap-x-4 gap-y-2">
@@ -529,6 +585,7 @@ function SetupTable({
               <TH>#</TH>
               <TH>Pair</TH>
               <TH>Side</TH>
+              {showMacd && <TH>{MACD_INTERVAL_LABEL} MACD</TH>}
               <TH>Score</TH>
               {CRITERIA.map((c) => (
                 <TH key={c}>{HEADER[c]}</TH>
@@ -550,6 +607,9 @@ function SetupTable({
                 <td className="py-4">
                   <SidePill side={r.side} />
                 </td>
+                {showMacd && (
+                  <td className="py-4">{r.macd && <MacdCell cross={r.macd} />}</td>
+                )}
                 <td className="py-4">
                   <ScoreCell r={r} />
                 </td>
@@ -643,8 +703,8 @@ export default async function TrendPullbackScanner() {
               liquid and moving coins only
             </p>
             <p className="mt-2 text-sm text-gray-500">
-              Every reading is on the last closed {INTERVAL_LABEL} candle •
-              re-scanned at each close
+              Every reading is on the last closed {INTERVAL_LABEL} candle (MACD:{" "}
+              {MACD_INTERVAL_LABEL}) • re-scanned at each {INTERVAL_LABEL} close
             </p>
             <AutoRefresh
               candleMs={CANDLE_MS}
@@ -674,12 +734,13 @@ export default async function TrendPullbackScanner() {
         />
 
         <SetupTable
-          title="👀 One condition short"
+          title={`⚡ Fresh ${MACD_INTERVAL_LABEL} MACD cross`}
           badgeClass="bg-amber-500/20 text-amber-300"
-          rows={result.partial}
-          total={result.partialTotal}
-          subtitle="No fresh signal; three of four EKS conditions hold on the last close • the unringed badge is the missing one"
-          empty="No coin is one condition away on this close"
+          rows={result.crossed}
+          total={result.crossedTotal}
+          subtitle={`MACD crossed its signal line within the last ${MACD_CROSS_BARS} closed ${MACD_INTERVAL_LABEL} candles • newest cross first, then most tradable`}
+          empty={`No MACD cross in the last ${MACD_CROSS_BARS} closed ${MACD_INTERVAL_LABEL} candles`}
+          showMacd
         />
 
         <p className="text-center text-xs text-gray-500">
@@ -691,7 +752,9 @@ export default async function TrendPullbackScanner() {
           RVOL factor; BUY = cross above +{CS_ENTRY} with score over its
           line, RVOL ≥ {CS_MIN_RVOL}, close above EMA 50, %K &lt; 80, KST
           above its signal (SELL mirrored), shown for {SIGNAL_BARS}
-          candles, through the Pine position state machine • 1H
+          candles, through the Pine position state machine •{" "}
+          {MACD_INTERVAL_LABEL} MACD({MACD_FAST}, {MACD_SLOW}, {MACD_SIGNAL}):
+          line crossing above its signal = long, below = short • 1H
           context: compression (ADX &lt; 20, BB width in bottom 20%, RSI
           40–60; loaded after {COMP_MIN_BARS} bars) and CEB-X breakouts /
           fakeouts from the last {CEB_RECENT_BARS} closed hours •
